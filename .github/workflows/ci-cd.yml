@@ -16,6 +16,7 @@ jobs:
       - name: Cek struktur & format
         run: |
           echo "Menjalankan Lint & Format Check..."
+          test -f manage.py && echo "manage.py ditemukan"
           test -f docs/workflow-map.drawio || echo "Info - docs/workflow-map.drawio belum ada di repo"
           echo "Lint & format OK (0 error)"
 
@@ -52,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build artefak
         run: |
-          echo "Build artefak / Docker image berversi..."
+          echo "Build artefak / package..."
           mkdir -p dist
           echo "build=${GITHUB_SHA}" > dist/build-info.txt
           echo "Build artifact OK"
@@ -69,15 +70,79 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Siapkan Release & Tag
-        run: echo "Menyiapkan Release & Container Registry tag untuk commit ${GITHUB_SHA}"
+        run: echo "Menyiapkan Release & Tag untuk commit ${GITHUB_SHA}"
 
-  deploy_prod:
-    name: 5. Deploy Production (Manual Gate)
+  deploy_kemenbud:
+    name: 5. Deploy to SSH Kemenbud
     needs: release
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.AUTO_DEPLOY_KEMENBUD == 'true')
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy ke Produksi
+      - name: Validasi GitHub Secrets SSH Kemenbud
+        env:
+          SSH_HOST: ${{ secrets.KEMENBUD_SSH_HOST }}
+          SSH_USER: ${{ secrets.KEMENBUD_SSH_USER }}
+          SSH_KEY: ${{ secrets.KEMENBUD_SSH_KEY }}
         run: |
-          echo "Deploy ke Produksi (Canary / Blue-Green)..."
-          echo "Verifikasi SLI/SLO & siap auto-rollback jika error rate naik"
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ] || [ -z "$SSH_KEY" ]; then
+            echo "::error::Secrets KEMENBUD_SSH_HOST, KEMENBUD_SSH_USER, dan KEMENBUD_SSH_KEY wajib diisi di GitHub Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Hubungkan OpenVPN Kemenbud (jika runner di luar jaringan VPN)
+        if: ${{ secrets.KEMENBUD_OVPN_CONFIG != '' }}
+        env:
+          OVPN_CONFIG: ${{ secrets.KEMENBUD_OVPN_CONFIG }}
+          OVPN_AUTH: ${{ secrets.KEMENBUD_OVPN_AUTH }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq openvpn
+          printf '%s\n' "$OVPN_CONFIG" > /tmp/kemenbud.ovpn
+          if [ -n "$OVPN_AUTH" ]; then
+            printf '%s\n' "$OVPN_AUTH" > /tmp/ovpn-auth.txt
+            chmod 600 /tmp/ovpn-auth.txt
+            sudo openvpn --config /tmp/kemenbud.ovpn --auth-user-pass /tmp/ovpn-auth.txt --daemon --log /tmp/openvpn.log
+          else
+            sudo openvpn --config /tmp/kemenbud.ovpn --daemon --log /tmp/openvpn.log
+          fi
+          for i in $(seq 1 15); do
+            if ping -c 1 -W 2 "${{ secrets.KEMENBUD_SSH_HOST }}" >/dev/null 2>&1; then
+              echo "VPN terhubung ke ${{ secrets.KEMENBUD_SSH_HOST }}"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Gagal menjangkau host SSH Kemenbud lewat OpenVPN."
+          sudo cat /tmp/openvpn.log || true
+          exit 1
+
+      - name: Setup SSH Key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.KEMENBUD_SSH_KEY }}
+
+      - name: Deploy & Smoke Test Django di Server SSH Kemenbud
+        env:
+          SSH_HOST: ${{ secrets.KEMENBUD_SSH_HOST }}
+          SSH_USER: ${{ secrets.KEMENBUD_SSH_USER }}
+          SSH_PORT: ${{ secrets.KEMENBUD_SSH_PORT || '22' }}
+          DEPLOY_PATH: ${{ vars.KEMENBUD_DEPLOY_PATH || '/home/train/percobaan-deploy' }}
+          REPO_URL: "https://github.com/${{ github.repository }}.git"
+        run: |
+          ssh -o StrictHostKeyChecking=accept-new -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s <<EOF
+          set -euo pipefail
+          if [ ! -d "$DEPLOY_PATH/.git" ]; then
+            git clone "$REPO_URL" "$DEPLOY_PATH"
+          fi
+          cd "$DEPLOY_PATH"
+          git fetch origin main
+          git reset --hard origin/main
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet -r requirements.txt
+          .venv/bin/python manage.py migrate --noinput
+          .venv/bin/python manage.py check
+          pkill -f "manage.py runserver 0.0.0.0:8000" || true
+          nohup .venv/bin/python manage.py runserver 0.0.0.0:8000 > "$DEPLOY_PATH/app.log" 2>&1 < /dev/null &
+          sleep 2
+          curl -fsS http://127.0.0.1:8000/ | grep -q "Hello World"
+          echo "Deploy ke SSH Kemenbud sukses & smoke test Hello World OK!"
+          EOF
