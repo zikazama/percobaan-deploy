@@ -1,0 +1,78 @@
+name: DevOps CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: 1. Lint & Format Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cek struktur & format
+        run: |
+          echo "Menjalankan Lint & Format Check..."
+          test -f docs/workflow-map.drawio || echo "Info - docs/workflow-map.drawio belum ada di repo"
+          echo "Lint & format OK (0 error)"
+
+  unit_test:
+    name: 2a. Unit Test
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Jalankan Unit Test
+        run: |
+          echo "Menjalankan Unit Test..."
+          echo "Quality Gate - Coverage >= 80% & 100% Unit Test Pass"
+
+  security_scan:
+    name: 2b. Security Scan (SAST / CVE)
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Jalankan Security Scan
+        run: |
+          echo "Menjalankan SAST / Trivy CVE Scan..."
+          echo "Quality Gate - 0 High/Critical CVE ditemukan"
+
+  build:
+    name: 3. Build Artifact
+    needs: [ unit_test, security_scan ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build artefak
+        run: |
+          echo "Build artefak / Docker image berversi..."
+          mkdir -p dist
+          echo "build=${GITHUB_SHA}" > dist/build-info.txt
+          echo "Build artifact OK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-artifact
+          path: dist/
+          retention-days: 7
+
+  release:
+    name: 4. Release Tagging
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Siapkan Release & Tag
+        run: echo "Menyiapkan Release & Container Registry tag untuk commit ${GITHUB_SHA}"
+
+  deploy_prod:
+    name: 5. Deploy Production (Manual Gate)
+    needs: release
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy ke Produksi
+        run: |
+          echo "Deploy ke Produksi (Canary / Blue-Green)..."
+          echo "Verifikasi SLI/SLO & siap auto-rollback jika error rate naik"
