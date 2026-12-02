@@ -90,11 +90,15 @@ jobs:
           fi
 
       - name: Hubungkan OpenVPN Kemenbud (jika runner di luar jaringan VPN)
-        if: ${{ secrets.KEMENBUD_OVPN_CONFIG != '' }}
         env:
           OVPN_CONFIG: ${{ secrets.KEMENBUD_OVPN_CONFIG }}
           OVPN_AUTH: ${{ secrets.KEMENBUD_OVPN_AUTH }}
+          SSH_HOST: ${{ secrets.KEMENBUD_SSH_HOST }}
         run: |
+          if [ -z "$OVPN_CONFIG" ]; then
+            echo "KEMENBUD_OVPN_CONFIG kosong, melewati koneksi OpenVPN (asumsi runner sudah di jaringan Kemenbud)."
+            exit 0
+          fi
           sudo apt-get update -qq && sudo apt-get install -y -qq openvpn
           printf '%s\n' "$OVPN_CONFIG" > /tmp/kemenbud.ovpn
           if [ -n "$OVPN_AUTH" ]; then
@@ -105,8 +109,8 @@ jobs:
             sudo openvpn --config /tmp/kemenbud.ovpn --daemon --log /tmp/openvpn.log
           fi
           for i in $(seq 1 15); do
-            if ping -c 1 -W 2 "${{ secrets.KEMENBUD_SSH_HOST }}" >/dev/null 2>&1; then
-              echo "VPN terhubung ke ${{ secrets.KEMENBUD_SSH_HOST }}"
+            if ping -c 1 -W 2 "$SSH_HOST" >/dev/null 2>&1; then
+              echo "VPN terhubung ke $SSH_HOST"
               exit 0
             fi
             sleep 2
