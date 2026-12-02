@@ -24,10 +24,15 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     steps:
-      - name: Jalankan Unit Test
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies & Jalankan Unit Test Django
         run: |
-          echo "Menjalankan Unit Test..."
-          echo "Quality Gate - Coverage >= 80% & 100% Unit Test Pass"
+          pip install -r requirements.txt
+          python manage.py check
+          python manage.py test
 
   security_scan:
     name: 2b. Security Scan (SAST / CVE)
